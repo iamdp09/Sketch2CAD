@@ -1,0 +1,39 @@
+{
+  "units": "in",
+  "width": 48.0,
+  "height": 36.0,
+  "entities": [
+    {
+      "id": "e1",
+      "type": "line",
+      "layer": "SKETCH",
+      "start": [0.0, 0.0],
+      "end": [48.0, 0.0]
+    },
+    {
+      "id": "e2",
+      "type": "arc",
+      "layer": "SKETCH",
+      "center": [24.0, 12.0],
+      "radius": 8.0,
+      "startAngle": 30.0,
+      "endAngle": 150.0
+    },
+    {
+      "id": "e3",
+      "type": "circle",
+      "layer": "SKETCH",
+      "center": [40.0, 30.0],
+      "radius": 6.0
+    },
+    {
+      "id": "e4",
+      "type": "spline",
+      "layer": "SKETCH",
+      "degree": 3,
+      "controlPoints": [[0.0, 10.0], [10.0, 30.0], [20.0, 0.0], [30.0, 20.0]],
+      "knots": [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]
+    }
+  ],
+  "report": {}
+}

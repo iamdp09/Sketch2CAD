@@ -1,0 +1,19 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# .NET build output
+dwg-export/bin/
+dwg-export/obj/
+
+# Generated files and job storage
+output/
+jobs/
+*.dwg.tmp
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
