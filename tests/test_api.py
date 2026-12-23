@@ -153,6 +153,7 @@ def test_horse_full_flow(client, tmp_path, isolated):
 def _convert_rect(client, job_id):
     r = client.post(f"/api/jobs/{job_id}/convert", json={"width": 48, "height": 30})
     assert r.status_code == 200, r.text
+    return r.json()
 
 
 def test_dwg_tool_fails_dxf_still_works(client, rect_job, monkeypatch, isolated):
@@ -387,3 +388,21 @@ def test_real_server_docs(tmp_path):
     finally:
         proc.terminate()
         proc.wait(10)
+
+
+# ---------- undo after a save ----------
+
+def test_put_can_restore_deleted_entities(client, rect_job):
+    """A save selects from the last conversion, so the web app's undo still works
+    after deletions were saved for a download."""
+    g = _convert_rect(client, rect_job)
+    ids = [e["id"] for e in g["entities"]]
+    r = client.put(f"/api/jobs/{rect_job}/geometry", json={"entities": [{"id": i} for i in ids[1:]]})
+    assert r.status_code == 200 and len(r.json()["entities"]) == len(ids) - 1
+    r = client.put(f"/api/jobs/{rect_job}/geometry", json={"entities": [{"id": i} for i in ids]})
+    assert r.status_code == 200, r.text
+    g2 = r.json()
+    assert [e["id"] for e in g2["entities"]] == ids
+    assert g2["report"].get("deletedIds", []) == []
+    assert g2["entities"] == g["entities"]
+    assert g2["report"]["pixelTransform"] == g["report"]["pixelTransform"]

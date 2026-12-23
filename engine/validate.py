@@ -120,3 +120,12 @@ def entity_json(e, i):
         base.update(degree=int(g.degree), controlPoints=[_xy(p) for p in g.ctrl],
                     knots=[float(k) for k in g.knots])
     return base
+
+
+def svg_matrix(tr):
+    """SVG matrix(a b c d e f) that maps drawing inches to image coordinates whose
+    origin is the top-left corner of the image (pixel i covers i..i+1), Y down.
+    tr is the report's pixelTransform, which maps to pixel centres."""
+    return [1 / tr["sx"], 0.0, 0.0, -1 / tr["sy"],
+            tr["dx"] / tr["sx"] + tr["x0"] + 0.5,
+            tr["y1"] - tr["dy"] / tr["sy"] + 0.5]

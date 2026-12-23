@@ -319,3 +319,56 @@ def test_size_exact_keeps_arcs_and_joins(tmp_path, case):
     assert counts(g) == counts(g0)
     assert g["report"]["openEnds"] == g0["report"]["openEnds"]
     assert g["report"]["maxDeviation"] <= g0["report"]["maxDeviation"] + 0.1 * g["report"]["tolerance"]
+
+
+# ---------- overlay mapping (used by the web preview) ----------
+
+def _ink_fraction(g, image_path):
+    """Map entity samples through report.pixelTransform.svgMatrix and measure how
+    many land on ink (within one stroke width) in the original image."""
+    import cv2
+    import numpy as np
+    from engine.geom import sample
+    from engine.edit import _geo
+    gray = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
+    ink = (gray < 128).astype(np.uint8)
+    dist = cv2.distanceTransform(1 - ink, cv2.DIST_L2, 3)
+    a, _, _, d, e, f = g["report"]["pixelTransform"]["svgMatrix"]
+    w = g["report"]["strokeWidthPx"]
+    assert (g["report"]["imageWidth"], g["report"]["imageHeight"]) == (gray.shape[1], gray.shape[0])
+    P = np.vstack([sample(_geo(x)) for x in g["entities"]])
+    # SVG coordinates: pixel i spans [i, i+1]; its centre is i + 0.5
+    cx = np.clip(np.floor(a * P[:, 0] + e).astype(int), 0, gray.shape[1] - 1)
+    cy = np.clip(np.floor(d * P[:, 1] + f).astype(int), 0, gray.shape[0] - 1)
+    return float((dist[cy, cx] <= max(1.0, w / 2)).mean())
+
+
+@pytest.mark.parametrize("name", ["margins", "arch", "circle", "freeform"])
+def test_svg_matrix_puts_geometry_on_ink(results, sketches, name):
+    assert _ink_fraction(results[name], sketches[name].path) > 0.99
+
+
+def test_svg_matrix_after_deleting(results, sketches):
+    from engine.edit import keep_entities
+    g = results["margins"]
+    g2 = keep_entities(g, [e["id"] for e in g["entities"]][1:])
+    assert _ink_fraction(g2, sketches["margins"].path) > 0.99
+
+
+def test_exif_rotated_jpg_is_read_as_displayed(tmp_path, sketches):
+    """Browsers show JPGs with their EXIF rotation applied; the engine must read
+    them the same way or the overlay would not line up."""
+    from PIL import Image
+    src = Image.open(sketches["arch"].path).convert("L")
+    rotated = src.rotate(90, expand=True)          # what the camera stored
+    exif = Image.Exif()
+    exif[0x0112] = 6                               # "rotate 90 clockwise to display"
+    p = tmp_path / "rot.jpg"
+    rotated.save(p, quality=95, exif=exif)
+    g = convert(p, width_in=64.0, height_in=80.0)
+    assert (g["report"]["imageWidth"], g["report"]["imageHeight"]) == src.size
+    import numpy as np
+    from engine.preprocess import load_gray
+    diff = np.abs(load_gray(p).astype(int) - np.asarray(src, dtype=int))
+    assert diff.mean() < 3                         # same picture, same way up
+    assert counts(g) == counts(convert(sketches["arch"].path, width_in=64.0, height_in=80.0))

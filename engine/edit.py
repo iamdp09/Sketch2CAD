@@ -72,5 +72,6 @@ def keep_entities(geom, keep_ids):
     if "pixelTransform" in r:
         r["pixelTransform"]["dx"] += float(ex0)
         r["pixelTransform"]["dy"] += float(ey0)
+        r["pixelTransform"]["svgMatrix"] = validate.svg_matrix(r["pixelTransform"])
     out["width"], out["height"] = r["width"], r["height"]
     return out

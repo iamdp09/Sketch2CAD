@@ -2,7 +2,7 @@
 
 import cv2
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 from skimage.morphology import remove_small_holes
 
 from .errors import EngineError
@@ -24,11 +24,35 @@ def image_size(path):
         raise EngineError("Could not read the image. Upload a PNG or JPG file.")
 
 
+def _exif_orientation(path):
+    try:
+        with Image.open(path) as im:
+            return int(im.getexif().get(0x0112, 1))
+    except Exception:
+        return 1
+
+
+def _load_oriented(path):
+    """Decode with the EXIF orientation applied, as browsers show the image."""
+    with Image.open(path) as im:
+        im = ImageOps.exif_transpose(im)
+        if im.mode in ("RGBA", "LA") or "transparency" in im.info:
+            rgba = im.convert("RGBA")
+            white = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+            im = Image.alpha_composite(white, rgba)
+        return np.asarray(im.convert("L"), dtype=np.uint8).copy()
+
+
 def load_gray(path) -> np.ndarray:
     w, h = image_size(path)
     if w * h > MAX_PIXELS:
         raise EngineError(f"The image is too large ({w} x {h} pixels). "
                           f"The limit is {MAX_PIXELS // 1_000_000} megapixels.")
+    if _exif_orientation(path) != 1:
+        try:
+            return _load_oriented(path)
+        except Exception:
+            raise EngineError("Could not read the image. Upload a PNG or JPG file.")
     data = np.fromfile(str(path), np.uint8)
     img = cv2.imdecode(data, cv2.IMREAD_UNCHANGED) if data.size else None
     if img is None:

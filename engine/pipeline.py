@@ -193,7 +193,10 @@ def convert(image_path, width_in=None, height_in=None, mode="stretch",
                            "sx": float(sx * upscale), "sy": float(sy * upscale),
                            "dx": float(ex0), "dy": float(ey0)},
         "sizeText": f"{format_length(ex1 - ex0)} x {format_length(ey1 - ey0)}",
+        "imageWidth": int(mask.shape[1] // upscale),
+        "imageHeight": int(mask.shape[0] // upscale),
     }
+    report["pixelTransform"]["svgMatrix"] = validate.svg_matrix(report["pixelTransform"])
     return {
         "units": "in",
         "width": report["width"],

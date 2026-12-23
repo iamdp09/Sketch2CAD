@@ -174,6 +174,7 @@ async def convert(req: ConvertRequest, job_id: str = JobId):
         geom = await _engine("convert", image_path=str(jobs.input_path(d)), width_in=width,
                              height_in=height, mode=mode, tolerance=tolerance,
                              regularize=req.regularize)
+        jobs.write_json(d / "converted.json", geom)
         jobs.write_json(d / "geometry.json", geom)
         jobs.clear_exports(d)
     return {"jobId": job_id, **geom}
@@ -186,11 +187,14 @@ async def get_geometry(job_id: str = JobId):
 
 @app.put("/api/jobs/{job_id}/geometry", summary="Save after deleting entities")
 async def put_geometry(body: GeometryUpdate, job_id: str = JobId):
-    """Keep only the entities listed in `entities` (by id). Size, counts and open
-    ends are recomputed and the drawing stays anchored at (0,0)."""
+    """Keep only the entities listed in `entities` (by id), chosen from the geometry
+    of the last conversion, so an entity deleted in an earlier save can be restored
+    (undo). Size, counts and open ends are recomputed and the drawing stays
+    anchored at (0,0)."""
     d = _job(job_id)
     async with jobs.lock(job_id):
-        current = _geometry(d)
+        _geometry(d)
+        current = jobs.read_json(d / "converted.json") or _geometry(d)
         geom = await _engine("keep_entities", geom=current,
                              keep_ids=[e.id for e in body.entities])
         jobs.write_json(d / "geometry.json", geom)
