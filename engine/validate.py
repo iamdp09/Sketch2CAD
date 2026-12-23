@@ -5,7 +5,7 @@ import numpy as np
 from .fit import Arc, Circle, Line, Spline
 from scipy.spatial import cKDTree
 
-from .geom import arc_angles_deg, distances, endpoints, extents, sample
+from .geom import arc_angles_deg, distances, endpoints, extents, nearest_point, sample
 
 LAYER = "SKETCH"
 CONNECT_EPS = 1e-6  # inches; joined ends are computed to coincide exactly
@@ -46,7 +46,8 @@ def open_ends(ents):
             # only entities whose bounding box contains the point can touch it
             near = np.nonzero((boxes[:, 0] <= q[0]) & (q[0] <= boxes[:, 2]) &
                               (boxes[:, 1] <= q[1]) & (q[1] <= boxes[:, 3]))[0]
-            if not any(ents[j] is not e and distances(ents[j].geo, q[None, :])[0] <= CONNECT_EPS
+            if not any(ents[j] is not e and
+                       np.linalg.norm(nearest_point(ents[j].geo, q) - q) <= CONNECT_EPS
                        for j in near):
                 out.append([float(q[0]), float(q[1])])
     return out

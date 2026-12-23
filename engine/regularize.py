@@ -7,11 +7,16 @@ corners are recomputed by intersection afterwards.
 import numpy as np
 
 from .fit import Arc, Circle, Line
+from .geom import distances
+
+
+def _ok(e, g, tol):
+    return not len(e.pts) or float(distances(g, e.pts).max()) <= tol
 
 SNAP_DEG = 1.0
 
 
-def snap_lines(ents):
+def snap_lines(ents, tol):
     for e in ents:
         g = e.geo
         if not isinstance(g, Line):
@@ -19,10 +24,13 @@ def snap_lines(ents):
         d = g.p1 - g.p0
         ang = np.degrees(np.arctan2(d[1], d[0])) % 180.0
         m = e.pts.mean(axis=0)
+        new = None
         if min(ang, 180.0 - ang) <= SNAP_DEG:
-            e.geo = Line(np.array([g.p0[0], m[1]]), np.array([g.p1[0], m[1]]))
+            new = Line(np.array([g.p0[0], m[1]]), np.array([g.p1[0], m[1]]))
         elif abs(ang - 90.0) <= SNAP_DEG:
-            e.geo = Line(np.array([m[0], g.p0[1]]), np.array([m[0], g.p1[1]]))
+            new = Line(np.array([m[0], g.p0[1]]), np.array([m[0], g.p1[1]]))
+        if new is not None and _ok(e, new, tol):   # never snap a line off its stroke
+            e.geo = new
     return ents
 
 
@@ -43,9 +51,11 @@ def merge_radii(ents, tol):
         for e in grp:
             g = e.geo
             if isinstance(g, Circle):
-                e.geo = Circle(g.c, r)
+                new = Circle(g.c, r)
             else:
                 u0 = (g.p0 - g.c) / np.linalg.norm(g.p0 - g.c)
                 u1 = (g.p1 - g.c) / np.linalg.norm(g.p1 - g.c)
-                e.geo = Arc(g.c, r, g.c + r * u0, g.c + r * u1, g.ccw)
+                new = Arc(g.c, r, g.c + r * u0, g.c + r * u1, g.ccw)
+            if _ok(e, new, tol):                      # only where it still fits
+                e.geo = new
     return ents

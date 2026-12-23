@@ -9,7 +9,8 @@ or None for nothing. Ends that share a key are joined at one computed point.
 import numpy as np
 
 from .fit import Arc, Ent, Line, Spline, fit_line
-from .geom import endpoints, intersections, primitive, unit
+from .geom import (distances, end_direction, endpoints, intersections, nearest_point,
+                   primitive, unit)
 
 MERGE_ANGLE_DEG = 5.0
 
@@ -118,56 +119,344 @@ def _ls_point(ends, ref):
     return np.mean([endpoints(e.geo)[i] for e, i in ends], axis=0)
 
 
-def join(ents, key_pos, tol, node_radius):
-    """Compute the meeting point for every attached end and move the ends there."""
-    new_ends = {id(e): [None, None] for e in ents}
+def _project(prim, q):
+    """Nearest point to q on an infinite carrier (line or circle)."""
+    if prim is None:
+        return None
+    if prim[0] == "line":
+        p, d = prim[1], prim[2]
+        return p + ((q - p) @ d) * d
+    c, r = prim[1], prim[2]
+    return c + r * unit(q - c)
+
+
+_INK = {"check": None}    # set by join(): q -> True if q lies on the drawn ink
+
+
+def _on_ink_shape(g, tol):
+    """Every point of a (moved) shape must lie on the ink, so an end extended
+    along a tight arc cannot curl off the drawing."""
+    check = _INK["check"]
+    if check is None or g is None:
+        return True
+    from .geom import sample
+    P = sample(g)
+    out = [P[:1]]
+    for a, b in zip(P[:-1], P[1:]):
+        n = max(1, int(np.ceil(np.linalg.norm(b - a) / tol)))
+        out.append(a + np.linspace(0, 1, n + 1)[1:, None] * (b - a))
+    return check(np.vstack(out))
+
+
+def _within(e, g, tol, others=()):
+    """True if g (the moved shape of e) still fits e's centerline points within tol
+    and has not swung round. Points that a neighbouring shape at the same join
+    already covers within tol are not held against g (at a smooth join the
+    split between two pieces' points is arbitrary)."""
+    if g is None:
+        return False
+    if len(e.pts):
+        d = distances(g, e.pts)
+        bad = d > tol
+        if bad.any():
+            if not others:
+                return False
+            near = np.zeros(int(bad.sum()), bool)
+            for o in others:
+                if o is not None:
+                    near |= distances(o, e.pts[bad]) <= tol
+            if not near.all():
+                return False
+    if isinstance(g, Arc) and isinstance(e.geo, Arc):
+        if abs(g.sweep() - e.geo.sweep()) * e.geo.r > 4 * tol + 0.5 * np.linalg.norm(
+                e.geo.p1 - e.geo.p0):
+            return False
+    if g is not e.geo and not _on_ink_shape(g, tol):
+        return False
+    return True
+
+
+def _refit(e, q0, q1):
+    """Refit e to its own points with its ends pinned at q0 / q1 (None = free)."""
+    from scipy.interpolate import BSpline as _BS
+    from scipy.optimize import least_squares
+
+    g, P = e.geo, e.pts
+    if len(P) < 3 or (q0 is None and q1 is None):
+        return _apply(g, q0, q1)
+    if isinstance(g, Line):
+        if q0 is not None and q1 is not None:
+            return _apply(g, q0, q1)
+        Q = np.asarray(q0 if q0 is not None else q1, float)
+        _, _, vt = np.linalg.svd(P - Q, full_matrices=False)
+        d = vt[0]
+        if d @ (g.p1 - g.p0) < 0:
+            d = -d
+        if q0 is not None:
+            return Line(Q, Q + ((g.p1 - Q) @ d) * d)
+        return Line(Q + ((g.p0 - Q) @ d) * d, Q)
+    if isinstance(g, Arc):
+        m = g.mid()
+        if q0 is not None and q1 is not None:
+            a, b = np.asarray(q0, float), np.asarray(q1, float)
+            mid = (a + b) / 2
+            n = unit(np.array([-(b - a)[1], (b - a)[0]]))
+            res = lambda v: np.linalg.norm(P - (mid + v[0] * n), axis=1) - np.linalg.norm(a - (mid + v[0] * n))
+            t = least_squares(res, [(g.c - mid) @ n], method="lm").x[0]
+            c = mid + t * n
+        else:
+            Q = np.asarray(q0 if q0 is not None else q1, float)
+            res = lambda v: np.linalg.norm(P - v, axis=1) - np.linalg.norm(Q - v)
+            c = least_squares(res, g.c, method="lm").x
+        r = float(np.linalg.norm((q0 if q0 is not None else q1) - c))
+        proj = lambda p: c + r * unit(p - c)
+        p0 = np.asarray(q0, float) if q0 is not None else proj(g.p0)
+        p1 = np.asarray(q1, float) if q1 is not None else proj(g.p1)
+        mm = proj(m)
+        cross = (mm - p0)[0] * (p1 - mm)[1] - (mm - p0)[1] * (p1 - mm)[0]
+        return Arc(c, r, p0, p1, cross > 0)
+    if isinstance(g, Spline):
+        k, t = g.degree, g.knots
+        dd = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+        if dd[-1] <= 0:
+            return _apply(g, q0, q1)
+        u = t[k] + (t[-k - 1] - t[k]) * dd / dd[-1]
+        B = _BS.design_matrix(u, t, k).toarray()
+        c = g.ctrl.copy()
+        fixed = np.zeros(len(c), bool)
+        if q0 is not None:
+            c[0], fixed[0] = q0, True
+        if q1 is not None:
+            c[-1], fixed[-1] = q1, True
+        rhs = P - B[:, fixed] @ c[fixed]
+        sol, *_ = np.linalg.lstsq(B[:, ~fixed], rhs, rcond=None)
+        c[~fixed] = sol
+        return Spline(k, c, t)
+    return _apply(g, q0, q1)
+
+
+def _moved(e, i, q, others=(), tol=None):
+    """Shape of e with end i at q: a rigid move if that still fits, else a refit."""
+    q0, q1 = (q, None) if i == 0 else (None, q)
+    g = _apply(e.geo, q0, q1)
+    if tol is None or _within(e, g, tol, others):
+        return g
+    return _refit(e, q0, q1)
+
+
+CONTINUE_DEG = 35.0   # two ends this close to opposite continue one stroke through a junction
+
+
+def _pair(A, ia, B, ib, pos, dmax, tol, others=(), on_ink=None):
+    """Meeting point for two ends, or None if no candidate keeps both within tol."""
+    qa, qb = endpoints(A.geo)[ia], endpoints(B.geo)[ib]
+    ref = pos if pos is not None else (qa + qb) / 2
+    pa, pb = primitive(A.geo), primitive(B.geo)
+    cands = sorted(intersections(pa, pb), key=lambda c: np.linalg.norm(c - ref))
+    cands += [_pair_point(A, ia, B, ib, pos, dmax), _project(pb, qa), _project(pa, qb),
+              (qa + qb) / 2]
+    if pos is not None and on_ink is not None:
+        cands.append(np.asarray(pos, float))        # the skeleton's own junction point
+    for q in cands:
+        if q is None or np.linalg.norm(q - qa) > dmax or np.linalg.norm(q - qb) > dmax:
+            continue
+        if on_ink is not None and not on_ink(q):    # e.g. a sharp corner on a rounded one
+            continue
+        ga = _moved(A, ia, q, [B.geo, *others], tol)
+        gb = _moved(B, ib, q, [A.geo, *others], tol)
+        if _within(A, ga, tol, [gb, *others]) and _within(B, gb, tol, [ga, *others]):
+            return q
+    return None
+
+
+def _finalize(ents, new_ends, partners, tol):
+    """Apply end moves: rigid if it fits, else refit with the ends pinned, else the
+    best single move, else leave the shape alone."""
+    final = {}
+    for e in ents:
+        q0, q1 = new_ends[id(e)]
+        if q0 is None and q1 is None:
+            final[id(e)] = e.geo
+            continue
+        others = [o.geo for o in partners.get(id(e), [])]
+        for g in (_apply(e.geo, q0, q1), _refit(e, q0, q1),
+                  _moved(e, 0, q0, others, tol) if q0 is not None else None,
+                  _moved(e, 1, q1, others, tol) if q1 is not None else None):
+            if g is not None and _within(e, g, tol, others):
+                break
+        else:
+            g = e.geo
+        final[id(e)] = g
+    for e in ents:
+        e.geo = final[id(e)]
+
+
+def join(ents, key_pos, tol, node_radius, on_ink=None):
+    """Join entity ends that share a key, in two phases.
+
+    1. Pairs: two ends at a key, and at a 3+ way junction each pair of ends that
+       continues one stroke through it (most nearly opposite tangents), meet at
+       one point: the carriers' intersection, a tangent/projection fallback, an
+       end projected onto the other shape, or the midpoint.
+    2. Snaps: every other end at a junction (the branch of a T or Y, or an end
+       whose pairing failed) is moved onto the final shape of the stroke it meets.
+
+    A move is used only if every entity it touches still fits its own centerline
+    within tol (rigidly moved, or refitted with its ends pinned). Ends that cannot
+    be joined that way stay where they are and are reported as open ends.
+    """
+    _INK["check"] = on_ink
+    try:
+        return _join(ents, key_pos, tol, node_radius, on_ink)
+    finally:
+        _INK["check"] = None
+
+
+def _join(ents, key_pos, tol, node_radius, on_ink):
     through = {}
     for e in ents:
         for k in e.through:
             through.setdefault(k, []).append(e)
     node_dmax = 2 * node_radius + 3 * tol
+    new_ends = {id(e): [None, None] for e in ents}
+    partners = {id(e): [] for e in ents}
+    snaps = []                      # (entity, end index, candidate targets, ref point)
 
     for key, ends in _key_index(ents).items():
         pos = key_pos.get(key)
+        group = [e for e, _ in ends] + through.get(key, [])
+        for e, _ in ends:
+            partners[id(e)] += [o for o in group if o is not e]
         if key in through:
             for e, i in ends:
-                best = None
-                for t in through[key]:
-                    cands = intersections(primitive(e.geo), primitive(t.geo))
-                    ref = pos if pos is not None else endpoints(e.geo)[i]
-                    q = _nearest(cands, ref, node_dmax)
-                    if q is None:
-                        tp = primitive(t.geo)
-                        qe = endpoints(e.geo)[i]
-                        q = tp[1] + ((qe - tp[1]) @ tp[2]) * tp[2]
-                    if best is None or np.linalg.norm(q - ref) < np.linalg.norm(best - ref):
-                        best = q
-                new_ends[id(e)][i] = best
+                snaps.append((e, i, through[key], pos))
             continue
         if len(ends) == 1:
             continue
-        if len(ends) == 2:
-            (A, ia), (B, ib) = ends
-            if A is B:                       # seam of a closed single-entity loop
-                q = np.mean(endpoints(A.geo), axis=0)
-            else:
-                qa, qb = endpoints(A.geo)[ia], endpoints(B.geo)[ib]
-                dmax = node_dmax if pos is not None else 3 * tol + np.linalg.norm(qa - qb)
-                q = _pair_point(A, ia, B, ib, pos, dmax)
+        if len(ends) == 2 and ends[0][0] is ends[1][0]:      # seam of a closed loop
+            A = ends[0][0]
+            q = np.mean(endpoints(A.geo), axis=0)
+            g = _apply(A.geo, q, q)
+            if _within(A, g, tol) or _within(A, _refit(A, q, q), tol):
+                new_ends[id(A)] = [q, q]
+            continue
+        # pick continuation pairs, best first
+        left = list(ends)
+        while len(left) >= 2:
+            best = None
+            for a in range(len(left)):
+                for b in range(a + 1, len(left)):
+                    (A, ia), (B, ib) = left[a], left[b]
+                    if A is B:
+                        continue
+                    da, db = end_direction(A.geo, ia), end_direction(B.geo, ib)
+                    ang = np.degrees(np.arccos(np.clip(-(da @ db), -1, 1)))
+                    if best is None or ang < best[0]:
+                        best = (ang, a, b)
+            if best is None or (len(ends) > 2 and best[0] > CONTINUE_DEG):
+                break
+            _, a, b = best
+            (A, ia), (B, ib) = left[a], left[b]
+            dmax = node_dmax if pos is not None else 3 * tol + np.linalg.norm(
+                endpoints(A.geo)[ia] - endpoints(B.geo)[ib])
+            others = [o.geo for o, _ in ends if o is not A and o is not B]
+            q = _pair(A, ia, B, ib, pos, dmax, tol, others, on_ink)
+            if q is None:
+                break
             new_ends[id(A)][ia] = q
             new_ends[id(B)][ib] = q
-            continue
-        q = _ls_point(ends, pos)
-        for e, i in ends:
-            new_ends[id(e)][i] = q
+            left = [x for k, x in enumerate(left) if k not in (a, b)]
+        paired = [e for e, _ in ends if not any(e is x for x, _ in left)]
+        for e, i in left:
+            targets = [o for o in paired if o is not e] or [o for o, _ in ends if o is not e]
+            if targets:
+                snaps.append((e, i, targets, pos))
 
-    out = []
-    for e in ents:
-        g = _apply(e.geo, *new_ends[id(e)])
-        if g is not None:
-            e.geo = g
-            out.append(e)
-    return out
+    _finalize(ents, new_ends, partners, tol)
+
+    # phase 2: snap the remaining ends onto the final shapes they meet
+    snap_ends = {id(e): [None, None] for e in ents}
+    for e, i, targets, pos in snaps:
+        qe = endpoints(e.geo)[i]
+        ref = pos if pos is not None else qe
+        cands = []
+        for t in targets:
+            cands += [(c, t) for c in sorted(intersections(primitive(e.geo), primitive(t.geo)),
+                                             key=lambda c: np.linalg.norm(c - ref))]
+            cands.append((nearest_point(t.geo, qe), t))
+            if pos is not None:
+                cands.append((nearest_point(t.geo, pos), t))
+        for q, t in cands:
+            if np.linalg.norm(q - qe) > node_dmax or np.linalg.norm(q - ref) > node_dmax:
+                continue
+            if on_ink is not None and not on_ink(q):
+                continue
+            if np.linalg.norm(nearest_point(t.geo, q) - q) > 1e-9:   # must lie on t
+                continue
+            others = [o.geo for o in targets]
+            if _within(e, _moved(e, i, q, others, tol), tol, others):
+                snap_ends[id(e)][i] = q
+                break
+    _finalize(ents, snap_ends, partners, tol)
+    ents = [e for e in ents if e.geo is not None]
+    _repair(ents, through, key_pos, node_dmax, tol, on_ink)
+    return ents
+
+
+def _touches(e, i, others):
+    q = endpoints(e.geo)[i]
+    return any(np.linalg.norm(nearest_point(o.geo, q) - q) <= 1e-9 for o in others)
+
+
+def _repair(ents, through, key_pos, dmax, tol, on_ink=None, passes=2):
+    """Phase 3: one entity at a time, move each end that is still open onto the
+    final shape of an entity it meets at its key, keeping its other end pinned
+    where it is. The target does not move, so the connection is exact."""
+    for _ in range(passes):
+        changed = False
+        idx = _key_index(ents)
+        for e in ents:
+            ep = endpoints(e.geo)
+            if ep is None:
+                continue
+            for i in (0, 1):
+                key = e.ends[i]
+                if key is None:
+                    continue
+                group = [o for o, _ in idx.get(key, []) if o is not e] + \
+                    [o for o in through.get(key, []) if o is not e]
+                if not group or _touches(e, i, group):
+                    continue
+                qe = endpoints(e.geo)[i]
+                other = endpoints(e.geo)[1 - i]
+                pos = key_pos.get(key)
+                cands = []
+                for o in group:
+                    cands.append((np.linalg.norm(nearest_point(o.geo, qe) - qe), nearest_point(o.geo, qe), o))
+                    oe = endpoints(o.geo)
+                    if oe is not None:
+                        for q in oe:
+                            cands.append((np.linalg.norm(q - qe), q, o))
+                    if pos is not None:
+                        q = nearest_point(o.geo, pos)
+                        cands.append((np.linalg.norm(q - qe), q, o))
+                for d, q, o in sorted(cands, key=lambda c: c[0]):
+                    if d > dmax:
+                        break
+                    if on_ink is not None and not on_ink(q):
+                        continue
+                    q0, q1 = (q, other) if i == 0 else (other, q)
+                    others = [x.geo for x in group]
+                    for g in (_apply(e.geo, q0, q1), _refit(e, q0, q1)):
+                        if g is not None and _within(e, g, tol, others):
+                            e.geo = g
+                            changed = True
+                            break
+                    else:
+                        continue
+                    break
+        if not changed:
+            break
 
 
 def _circle3(a, m, b):
@@ -309,14 +598,15 @@ def tangent_arcs(ents, tol):
     for e in ents:
         if not isinstance(e.geo, Arc):
             continue
-        lines, which = [], []
+        lines, which, line_ends = [], [], []
         for i, k in enumerate(e.ends):
             if not _is_smooth(k):
                 continue
-            for o, _ in idx.get(k, []):
+            for o, oi in idx.get(k, []):
                 if o is not e and isinstance(o.geo, Line):
                     lines.append((o.geo.p0, unit(o.geo.p1 - o.geo.p0)))
                     which.append(i)
+                    line_ends.append((o, oi))
         if not lines or len(lines) > 2:
             continue
         res = _tangent_circle(e.pts, lines)
@@ -328,7 +618,15 @@ def tangent_arcs(ents, tol):
         for (p, d), i in zip(lines, which):
             foot = p + ((c - p) @ d) * d
             new[i] = c + r * unit(foot - c)
-        e.geo = Arc(c, r, new[0], new[1], g.ccw)
+        cand = Arc(c, r, new[0], new[1], g.ccw)
+        # moving the ends to the tangent points changes the arc's span: keep the
+        # tangent version only if the arc still fits its own points (ink that the
+        # neighbouring lines cover does not count against it)
+        neighbours = [o.geo for k in e.ends if k is not None for o, _ in idx.get(k, []) if o is not e]
+        for (o, oi), i in zip(line_ends, which):      # each line as the join will leave it
+            neighbours.append(_apply(o.geo, new[i] if oi == 0 else None, new[i] if oi == 1 else None))
+        if _within(e, cand, tol, neighbours):
+            e.geo = cand
     return ents
 
 
@@ -357,3 +655,27 @@ def close_arcs(ents, tol, ink):
             e.geo = Circle(c, r)
             e.ends = [None, None]
     return ents
+
+
+def undo_uncovered(ents, before, tol):
+    """Safety net for a whole cleanup round: an entity whose own centerline points
+    are no longer covered within tol (by itself or by the entities it meets) goes
+    back to its shape from before the round, if that shape covers them."""
+    idx = _key_index(ents)
+
+    def worst(e, g):
+        if not len(e.pts):
+            return 0.0
+        d = distances(g, e.pts)
+        for k in e.ends:
+            for o, _ in idx.get(k, []) if k is not None else []:
+                if o is not e:
+                    d = np.minimum(d, distances(o.geo, e.pts))
+        return float(d.max())
+
+    for e in ents:
+        old = before.get(id(e))
+        if old is None or old is e.geo:
+            continue
+        if worst(e, e.geo) > tol and worst(e, old) < worst(e, e.geo):
+            e.geo = old

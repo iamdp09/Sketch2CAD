@@ -168,3 +168,49 @@ def distances(geo, P):
         t = np.clip(((P - a) * ab).sum(1) / L2, 0, 1)
         best = np.minimum(best, np.linalg.norm(P - (a + t[:, None] * ab), axis=1))
     return best
+
+
+def nearest_point(geo, q):
+    """Exact nearest point on a finite shape (line segment, arc, circle, spline)."""
+    q = np.asarray(q, float)
+    if isinstance(geo, Line):
+        ab = geo.p1 - geo.p0
+        L2 = ab @ ab
+        t = 0.0 if L2 < 1e-24 else float(np.clip((q - geo.p0) @ ab / L2, 0, 1))
+        return geo.p0 + t * ab
+    if isinstance(geo, Circle):
+        return geo.c + geo.r * unit(q - geo.c)
+    if isinstance(geo, Arc):
+        a0, _ = geo.angles()
+        ang = np.arctan2(q[1] - geo.c[1], q[0] - geo.c[0])
+        rel = ((ang - a0) if geo.ccw else (a0 - ang)) % TWO_PI
+        if rel <= geo.sweep():
+            return geo.c + geo.r * unit(q - geo.c)
+        return geo.p0 if np.linalg.norm(q - geo.p0) <= np.linalg.norm(q - geo.p1) else geo.p1
+    from scipy.optimize import minimize_scalar
+    k, t = geo.degree, geo.knots
+    spl = BSpline(t, geo.ctrl, k)
+    u = np.linspace(t[k], t[-k - 1], max(2000, 200 * len(geo.ctrl)))
+    S = spl(u)
+    i = int(np.argmin(np.linalg.norm(S - q, axis=1)))
+    lo, hi = u[max(i - 1, 0)], u[min(i + 1, len(u) - 1)]
+    res = minimize_scalar(lambda v: float(np.sum((spl(v) - q) ** 2)), bounds=(lo, hi),
+                          method="bounded", options={"xatol": 1e-13})
+    return spl(res.x)
+
+
+def end_direction(geo, i):
+    """Unit tangent at end i, pointing from that end into the shape."""
+    if isinstance(geo, Line):
+        return unit(geo.p1 - geo.p0) if i == 0 else unit(geo.p0 - geo.p1)
+    if isinstance(geo, Arc):
+        p = geo.p0 if i == 0 else geo.p1
+        rad = p - geo.c
+        travel = unit(np.array([-rad[1], rad[0]]))      # counter-clockwise tangent
+        if not geo.ccw:
+            travel = -travel
+        return travel if i == 0 else -travel
+    if isinstance(geo, Spline):
+        c = geo.ctrl
+        return unit(c[1] - c[0]) if i == 0 else unit(c[-2] - c[-1])
+    return np.zeros(2)

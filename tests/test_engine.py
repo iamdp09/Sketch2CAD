@@ -276,3 +276,46 @@ def test_rotated_rectangle_size(tmp_path):
     assert counts(g) == {"line": 4}
     assert abs(g["width"] - kw["width_in"]) <= g["report"]["tolerance"]
     assert g["report"]["maxDeviation"] <= g["report"]["tolerance"]
+
+
+# ---------- exact final size ----------
+
+EXACT = 0.001   # inches
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_size_exact(results, sketches, name):
+    g, sk = results[name], sketches[name]
+    assert abs(g["width"] - sk.width_in) <= EXACT
+    assert abs(g["height"] - sk.height_in) <= EXACT
+
+
+def test_size_exact_keep_proportions(sketches):
+    g = convert(sketches["rectangle"].path, width_in=96.0, mode="width")
+    assert abs(g["width"] - 96.0) <= EXACT
+    g = convert(sketches["arch"].path, height_in=80.0, mode="height")
+    assert abs(g["height"] - 80.0) <= EXACT
+
+
+@pytest.mark.parametrize("case", ["rotated_rect", "hand_wobble", "door_plan",
+                                  "tangent_circle_line", "small_circles", "ellipse"])
+def test_size_exact_keeps_arcs_and_joins(tmp_path, case):
+    """Exact sizing must not break arcs or joins: same entity counts and open
+    ends as without it, and the deviation barely changes."""
+    import engine.pipeline as pipeline
+    import stress
+    _, path, kw, _ = getattr(stress, case)(tmp_path)
+    orig = pipeline.exact_size
+    pipeline.exact_size = lambda ents, *a, **k: (1.0, 0.0, 1.0, 0.0)
+    try:
+        g0 = convert(path, **kw)
+    finally:
+        pipeline.exact_size = orig
+    g = convert(path, **kw)
+    if "width_in" in kw:
+        assert abs(g["width"] - kw["width_in"]) <= EXACT
+    if "height_in" in kw:
+        assert abs(g["height"] - kw["height_in"]) <= EXACT
+    assert counts(g) == counts(g0)
+    assert g["report"]["openEnds"] == g0["report"]["openEnds"]
+    assert g["report"]["maxDeviation"] <= g0["report"]["maxDeviation"] + 0.1 * g["report"]["tolerance"]
