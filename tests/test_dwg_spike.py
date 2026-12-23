@@ -14,8 +14,10 @@ import math
 import subprocess
 from pathlib import Path
 
+import numpy as np
 import pytest
 from ezdxf.math import BSpline
+from scipy.interpolate import PPoly
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL_DIR = ROOT / "dwg-export"
@@ -58,8 +60,16 @@ def entity_extents(e):
         ys = [cy + r * math.sin(math.radians(a)) for a in angles]
         return min(xs), min(ys), max(xs), max(ys)
     if t == "spline":
-        spline = BSpline(e["controlPoints"], order=e["degree"] + 1, knots=e["knots"])
-        pts = list(spline.approximate(segments=2000))
+        # exact: evaluate (with ezdxf) at the ends and at every zero of dx/du, dy/du
+        c = np.asarray(e["controlPoints"], float)
+        knots = np.asarray(e["knots"], float)
+        k = e["degree"]
+        us = [knots[k], knots[-k - 1]]
+        for dim in range(2):
+            r = PPoly.from_spline((knots, c[:, dim], k)).derivative().roots(extrapolate=False)
+            us.extend(r[(r >= knots[k]) & (r <= knots[-k - 1])])
+        spline = BSpline(e["controlPoints"], order=k + 1, knots=e["knots"])
+        pts = [spline.point(u) for u in us]
         return (min(p.x for p in pts), min(p.y for p in pts),
                 max(p.x for p in pts), max(p.y for p in pts))
     raise ValueError(t)
