@@ -33,15 +33,22 @@ def translate(ents, dx, dy):
 
 def open_ends(ents):
     """Entity ends that touch no other entity (end or body)."""
+    if not ents:
+        return []
+    boxes = np.array([extents(e.geo) for e in ents]) + np.array([-1, -1, 1, 1]) * 1e-4
     out = []
     for e in ents:
         ep = endpoints(e.geo)
         if ep is None or np.linalg.norm(ep[0] - ep[1]) <= CONNECT_EPS:   # circle / closed loop
             continue
         for q in ep:
-            q = np.asarray(q)[None, :]
-            if not any(o is not e and distances(o.geo, q)[0] <= CONNECT_EPS for o in ents):
-                out.append([float(q[0, 0]), float(q[0, 1])])
+            q = np.asarray(q, float)
+            # only entities whose bounding box contains the point can touch it
+            near = np.nonzero((boxes[:, 0] <= q[0]) & (q[0] <= boxes[:, 2]) &
+                              (boxes[:, 1] <= q[1]) & (q[1] <= boxes[:, 3]))[0]
+            if not any(ents[j] is not e and distances(ents[j].geo, q[None, :])[0] <= CONNECT_EPS
+                       for j in near):
+                out.append([float(q[0]), float(q[1])])
     return out
 
 

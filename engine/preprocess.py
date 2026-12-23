@@ -2,6 +2,7 @@
 
 import cv2
 import numpy as np
+from PIL import Image
 from skimage.morphology import remove_small_holes
 
 from .errors import EngineError
@@ -11,7 +12,23 @@ PHOTO_MSG = ("This looks like a photo or a shaded image, not a clean line sketch
              "Use dark lines on a light background.")
 
 
+MAX_PIXELS = 50_000_000
+
+
+def image_size(path):
+    """(width, height) from the file header, without decoding the pixels."""
+    try:
+        with Image.open(path) as im:
+            return im.size
+    except Exception:
+        raise EngineError("Could not read the image. Upload a PNG or JPG file.")
+
+
 def load_gray(path) -> np.ndarray:
+    w, h = image_size(path)
+    if w * h > MAX_PIXELS:
+        raise EngineError(f"The image is too large ({w} x {h} pixels). "
+                          f"The limit is {MAX_PIXELS // 1_000_000} megapixels.")
     data = np.fromfile(str(path), np.uint8)
     img = cv2.imdecode(data, cv2.IMREAD_UNCHANGED) if data.size else None
     if img is None:
